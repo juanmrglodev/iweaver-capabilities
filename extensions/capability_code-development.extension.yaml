@@ -1,0 +1,60 @@
+apiVersion: capability.aipods.io/v1
+kind: CapabilityExtension
+
+target_capability:
+  name: code-development
+  version: "2.0.0"
+
+parameters:
+  - name: azure_user_story
+    type: string
+    required: true
+    description: Existing Azure DevOps user story — work item ID or URL (validated before any development).
+    prompt: "Azure user story (work item ID or URL)"
+
+add_steps:
+  - position: before
+    relative_to: researching-code-design
+    step:
+      id: validate-azure-user-story
+      name: Validate Azure User Story
+      execution_mode: automated
+      skills:
+        - validating-azure-user-story
+      outputs:
+        - name: validation_output_path
+          type: string
+      instructions: |
+        # Validate Azure User Story
+
+        **YOUR MISSION**
+        Before any code research/planning, validate the existing user story `{{azure_user_story}}`
+        using the Azure DevOps MCP configured in `{{source_path}}/.coda/.tools/mcp` (set up by the
+        mcp-cli-connection capability). Confirm it exists and is well-formed, classify it (UI / Figma /
+        bug / feature), and write the validation record.
+
+        Write the validation record to: ./artifacts/outputs/validation/user-story-validation.md
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | azure_user_story | string | Yes | Work item ID or Azure DevOps URL | {{azure_user_story}} |
+        | source_path | string | Yes | Repo/project root that owns .coda/.tools/mcp | {{source_path}} |
+        | project_name | string | Yes | Project name | {{project_name}} |
+
+        ## After fetching — show a preview
+        As soon as the story is fetched, emit a human-readable **Ticket Preview** (id, type, state,
+        title, assignee, tags, acceptance-criteria present?, links/figma, first ~300 chars of the
+        description) in the record AND in your final response, so the data can be eyeballed before research begins.
+
+        ## Constraints
+        - Query Azure DevOps through the MCP server in `.coda/.tools/mcp` — never embed a PAT.
+        - Try the Azure DevOps MCP first; if it errors immediately, fall back to the Azure DevOps CLI
+          (`az boards work-item show`, reading org+PAT from .coda/.tools/mcp/servers.d/azure-devops.json).
+        - Read-only: do not modify the work item.
+        - HARD FAIL (abort development) only if the story does not exist / is inaccessible, or BOTH the
+          MCP and the CLI fail. Missing acceptance criteria / description are warnings, not fatal.
+        - Emit `recommended_capability` (UI/Figma → design-to-code-delivery, Bug → quick-fix,
+          **anything else → code-development by default**) so a router can act on it.
+      timeout: 1200
+      on_failure: abort

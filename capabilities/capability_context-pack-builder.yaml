@@ -1,0 +1,103 @@
+metadata:
+  name: context-pack-builder
+  version: 1.0.0
+  description: >
+    Auto-generates and fills the recommended context-pack files for a project by scanning the
+    project root where it runs — tech-stack, codebase-map, project-inventory, arch-standards,
+    domain, customer-background — with real content (not stubs), plus the mandatory
+    execution-protocol. Also detects the project .gitignore and adds the Stepwise-generated paths.
+    Marks unknowns as TODO instead of inventing facts.
+  author: Globant
+  sdlc_phase: discovery
+  tags:
+    - context-pack
+    - scaffolding
+    - project-analysis
+    - documentation
+    - gitignore
+
+spec:
+  parameters:
+    - name: project_root
+      type: string
+      required: false
+      default: "."
+      description: Root of the project to analyze and document (where Stepwise is run)
+      prompt: "Project root to scan"
+
+    - name: context_pack_location
+      type: string
+      required: false
+      default: ./context-pack
+      description: Where to write the generated context-pack files (relative to project_root)
+      prompt: "Context-pack output location"
+
+    - name: overwrite_stubs
+      type: boolean
+      required: false
+      default: true
+      description: Overwrite existing stub / near-empty files (files with real content are preserved)
+
+    - name: update_gitignore
+      type: boolean
+      required: false
+      default: true
+      description: Detect the project .gitignore and add the Stepwise-generated paths (idempotent)
+
+  steps:
+    - id: build-context-pack
+      name: Build Context Pack
+      execution_mode: automated
+      skills:
+        - building-context-pack
+      outputs:
+        - name: context_pack_location
+          type: string
+      instructions: |
+        # Build Context Pack
+
+        **YOUR MISSION**
+        Scan the project at `{{project_root}}` and auto-generate the recommended context-pack files,
+        FILLED with real content derived from the repo, into `{{context_pack_location}}`.
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | project_root | string | No | Project root to analyze | {{project_root}} |
+        | context_pack_location | string | No | Output location for the files | {{context_pack_location}} |
+        | overwrite_stubs | boolean | No | Overwrite stub/near-empty files | {{overwrite_stubs}} |
+        | update_gitignore | boolean | No | Add Stepwise-generated paths to .gitignore | {{update_gitignore}} |
+
+        ## What to produce
+        1. Generate and fill, in `{{context_pack_location}}`: `tech-stack.md`, `codebase-map.md`,
+           `project-inventory.md`, `arch-standards.md`, `domain.md`, `customer-background.md`, and ensure
+           `execution-protocol.md` exists. Write a `_context-pack.md` manifest listing each file's source
+           and any TODO gaps.
+        2. When `{{update_gitignore}}` is true: detect `{{project_root}}/.gitignore` (create if missing)
+           and APPEND, at the very END, this exact block inside idempotent managed markers
+           (`# >>> stepwise (auto-generated) >>>` … `# <<< stepwise (auto-generated) <<<`), preserving all
+           existing lines above it:
+           ```
+           .coda
+           /artifacts
+           /observability
+           /workflow
+           /context-pack
+           .coda/skills/
+           source/
+           ```
+
+        ## Constraints
+        - Resolve all paths against `{{project_root}}` — never write outside it.
+        - ZERO INVENTION — anything not found in the repo is a `TODO`, never a fabricated fact.
+        - Preserve files that already have real content; only overwrite stubs when {{overwrite_stubs}} is true.
+        - Never modify source code and never copy secrets (.env, tokens) into the context pack.
+        - The .gitignore edit must be idempotent (managed `# >>> stepwise` block) and must not remove user entries.
+      timeout: 1800
+      on_failure: abort
+
+  outputs:
+    - name: context_pack_location
+      type: string
+      description: Path to the generated context-pack directory
+      required: true

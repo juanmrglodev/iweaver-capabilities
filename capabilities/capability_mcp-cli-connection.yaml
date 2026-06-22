@@ -1,0 +1,191 @@
+metadata:
+  name: mcp-cli-connection
+  version: 1.0.0
+  description: >
+    Wire the project's MCP servers into the local Coda toolchain in a single step. At start it
+    takes the Figma and Azure DevOps credentials at once, generates each server's launch JSON
+    under .coda/.tools/mcp/servers.d/, enables them in global_default_mcp.json, and writes a
+    connection record — in the project where Stepwise is initialized.
+  author: Globant
+  sdlc_phase: development
+  tags:
+    - mcp
+    - coda
+    - connection
+    - azure-devops
+    - figma
+    - tooling
+    - integration
+
+spec:
+  parameters:
+    - name: project_root
+      type: string
+      required: false
+      default: "."
+      description: Root of the project that owns the target .coda directory (where Stepwise is initialized)
+      prompt: "Project root (where .coda lives)"
+
+    # --- Figma ---
+    - name: figma_mode
+      type: enum
+      required: true
+      values:
+        - desktop
+        - rest
+      description: >
+        desktop = Figma Dev Mode MCP from Figma Desktop (writes { "url": "http://127.0.0.1:3845/mcp" },
+        NO token, no REST rate limit — needs Figma Desktop open with a Dev seat). rest = figma-developer-mcp
+        via the public API with a PAT (subject to 429 rate limits; requires figma_api_token).
+      prompt: "Figma mode — desktop (Dev Mode app, no token) / rest (public API + PAT)"
+
+    - name: figma_api_token
+      type: string
+      required: true
+      description: Figma API token (figd_...). Used by figma_mode=rest; for desktop it is just kept on record.
+      prompt: "Figma API token (figd_...)"
+
+    - name: figma_url
+      type: string
+      required: false
+      description: Figma file/node URL targeted by the connection (recorded with the Figma server).
+      prompt: "Figma URL (file or node)"
+
+    # --- Azure DevOps ---
+    - name: azure_api_token
+      type: string
+      required: true
+      description: Azure DevOps Personal Access Token (PAT).
+      prompt: "Azure DevOps PAT"
+
+    - name: azure_org_url
+      type: string
+      required: true
+      description: Azure DevOps organization URL (e.g. https://dev.azure.com/<org> or https://<org>.visualstudio.com).
+      prompt: "Azure DevOps org URL"
+
+    # --- Artifacts ---
+    - name: output_folder
+      type: string
+      required: false
+      default: ./artifacts/outputs/mcp-cli-connection
+      description: Folder where generated artifacts are stored
+      prompt: "Output folder"
+
+    - name: connection_record_path
+      type: string
+      required: false
+      default: ./artifacts/outputs/mcp-cli-connection/connection-record.md
+      description: Path to the written connection record
+      prompt: "Connection record path"
+
+  steps:
+    - id: connect-mcp-servers
+      name: Connect MCP Servers (Figma + Azure DevOps)
+      execution_mode: automated
+      skills:
+        - connecting-mcp-server
+      outputs:
+        - name: figma_config_path
+          type: string
+        - name: azure_config_path
+          type: string
+        - name: connection_record_path
+          type: string
+      instructions: |
+        # Connect MCP Servers (Figma + Azure DevOps)
+
+        **YOUR MISSION**
+        Wire the Figma and Azure DevOps MCP servers into the local Coda toolchain for the
+        project at `{{project_root}}`. Generate each server's launch JSON under
+        `{{project_root}}/.coda/.tools/mcp/servers.d/`, enable them in `global_default_mcp.json`,
+        and write a connection record to `{{connection_record_path}}`.
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | project_root | string | No | Root of the project that owns the .coda directory | {{project_root}} |
+        | figma_api_token | string | Yes | Figma API token — configures Figma | {{figma_api_token}} |
+        | figma_url | string | Yes | Figma file/team URL (recorded with the Figma server) | {{figma_url}} |
+        | azure_api_token | string | Yes | Azure DevOps PAT | {{azure_api_token}} |
+        | azure_org_url | string | Yes | Azure DevOps org URL | {{azure_org_url}} |
+        | connection_record_path | string | No | Connection record path | {{connection_record_path}} |
+
+        ## What to configure
+        The JSON files do NOT exist yet — create them from scratch:
+        - **Figma** → create `servers.d/figma.json`, set `server_states.figma = true`, record `{{figma_url}}`.
+          - If `{{figma_mode}}` is **desktop** (default): write the Dev Mode app server (NO token,
+            NO REST rate limit — reads the file open in Figma Desktop):
+            ```json
+            { "url": "http://127.0.0.1:3845/mcp" }
+            ```
+
+            **Then guide the user to enable the local Dev Mode MCP (print these steps):**
+            1. **Install Figma Desktop** (the app, not the browser) if not installed:
+               - macOS: https://www.figma.com/downloads/ (Figma for Mac) — or `brew install --cask figma`.
+               - Windows: https://www.figma.com/downloads/ (Figma for Windows).
+               You also need a **Dev or Full seat** (Dev Mode access); it won't appear with a Viewer seat.
+            2. Open Figma **Desktop**, log in, and **open the design file** (paste the Figma URL → it jumps to the node).
+            3. Enable the server: **Figma menu (top-left) → Preferences → "Enable Dev Mode MCP Server"** (toggle on).
+               It starts a local server at the FIXED address `http://127.0.0.1:3845/mcp`.
+            4. Confirm it's up: `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3845/mcp`
+               (200/400/406 = running; connection refused = Figma Desktop closed or the toggle is off).
+            Keep Figma Desktop open with the file while running figma-to-code.
+          - If `{{figma_mode}}` is **rest**: write the public-API server with the PAT:
+            ```json
+            { "command": "npx", "args": ["-y", "figma-developer-mcp", "--figma-api-key={{figma_api_token}}", "--stdio"] }
+            ```
+            (requires `{{figma_api_token}}`; FAIL if empty in rest mode.)
+        - **Azure DevOps** → create `servers.d/azure-devops.json` (org derived from `{{azure_org_url}}`,
+          PAT via `env.AZURE_DEVOPS_PAT`) and set `server_states["azure-devops"] = true`.
+
+        ## Verify the connection for real — run BOTH tests, report BOTH
+        After writing the configs, TEST — writing the file is not proof of connection.
+        **Azure prep:** normalize `{{azure_org_url}}` to the ORGANIZATION only (strip any project path —
+        `…visualstudio.com/<proj>` → `…visualstudio.com`; `dev.azure.com/<org>/<proj>` → `dev.azure.com/<org>`)
+        and ensure the extension (`az extension show --name azure-devops || az extension add --name azure-devops`).
+        - **Azure step 1 (test the MCP — GATE it; it hangs without an az session):** the MCP call BLOCKS
+          forever with no Microsoft session. Check first:
+          `az account show >/dev/null 2>&1 && echo HAS_AZ_SESSION || echo NO_AZ_SESSION`.
+          NO_AZ_SESSION → do NOT call the MCP, set `azure_mcp = skipped(no az session)`, rely on the CLI.
+          HAS_AZ_SESSION → one read-only MCP call → `azure_mcp`. Never run `az login` / wait for sign-in.
+        - **Azure step 2 (CLI — ALWAYS run, even if the MCP test passed):**
+          `az devops project list --org "<normalized_org_url>"` (with `AZURE_DEVOPS_EXT_PAT`) → `azure_cli`.
+          This is NOT optional — run it every time so the CLI result is always reported.
+        - **Figma:**
+          - desktop → check the Dev Mode server is up: `curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:3845/mcp`
+            (reachable = Figma Desktop running with Dev Mode MCP enabled). → `figma_mcp` (note: needs the app open).
+          - rest → lightweight call to `/v1/me` (cheap, avoids 429). → `figma_mcp`.
+
+        ## MANDATORY final output — show BOTH mcp AND cli
+        The last thing you print MUST be this table with the `cli:` cell filled (never only the MCP):
+        ```
+        AZURE   mcp: ok|failed(reason)   cli: ok|failed(reason)   => connected: YES|NO (via mcp|cli)
+        FIGMA   mcp: ok|failed(reason)                            => connected: YES|NO
+        ```
+        If the MCP failed but the CLI worked, the Azure line MUST say `connected: YES (via cli)` — make it
+        explicit that Azure connected through the CLI. Do not finish reporting only the MCP test.
+
+        ## Constraints
+        - Write ONLY inside `{{project_root}}/.coda/.tools/mcp/`. Never modify `~/.coda` or any other project.
+        - Add servers ALONGSIDE any already enabled in `global_default_mcp.json` — never drop existing ones.
+        - Raw tokens belong ONLY in the server config JSON (and the azure `env` block) — never in the
+          connection record, logs, or other artifacts.
+        - For Azure, derive the organization from `{{azure_org_url}}` and pass the PAT via `env.AZURE_DEVOPS_PAT`.
+        - Do not invent server arguments beyond the per-tool templates defined by the skill.
+      timeout: 600
+      on_failure: abort
+
+  outputs:
+    - name: figma_config_path
+      type: string
+      description: Path to the written servers.d/figma.json
+      required: false
+    - name: azure_config_path
+      type: string
+      description: Path to the written servers.d/azure-devops.json
+      required: false
+    - name: connection_record_path
+      type: string
+      description: Path to the written connection record
+      required: true

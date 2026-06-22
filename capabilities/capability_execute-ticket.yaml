@@ -1,0 +1,256 @@
+metadata:
+  name: execute-ticket
+  version: 1.0.0
+  description: >
+    Ticket router. Takes an Azure DevOps work item (ID or URL) or a Figma URL, validates and
+    classifies it through the Azure DevOps MCP configured in .coda/.tools/mcp (with a CLI fallback),
+    decides which Stepwise capability should handle it (figma-to-code for UI/Figma,
+    quick-fix for bugs, code-development otherwise — the default), pauses at a human approval gate,
+    then initializes the chosen capability via the Stepwise CLI.
+  author: Globant
+  sdlc_phase: development
+  tags:
+    - orchestration
+    - routing
+    - azure-devops
+    - figma
+    - mcp
+    - ticket
+
+spec:
+  parameters:
+    - name: ticket
+      type: string
+      required: true
+      description: Azure DevOps work item ID or URL, or a Figma URL
+      prompt: "Ticket — Azure work item ID/URL or Figma URL"
+
+    - name: project_name
+      type: string
+      required: true
+      description: Project name passed to the downstream capability
+      prompt: "Project name"
+
+    - name: project_root
+      type: string
+      required: false
+      default: "."
+      description: Project root where Stepwise and .coda live
+      prompt: "Project root (where .coda lives)"
+
+    - name: validation_output_path
+      type: string
+      required: false
+      default: ./artifacts/outputs/execute-ticket/ticket-metadata.md
+      description: >
+        Ticket-metadata record (preview + figma_url + description + classification). The classify step
+        rewrites this under a per-ticket folder (.../execute-ticket/<ticket_id>/ticket-metadata.md) and
+        sets the resolved path as the output — that exact file is what figma-to-code consumes.
+
+    - name: routing_decision_path
+      type: string
+      required: false
+      default: ./artifacts/outputs/execute-ticket/routing-decision.md
+      description: Path to the final routing decision
+
+    - name: launch_mode
+      type: enum
+      required: true
+      values:
+        - launch
+        - decide-only
+      description: >
+        launch (standalone) = the launch step initializes the chosen downstream capability via the CLI.
+        decide-only (inside a playlist) = only write the routing decision; do NOT init/start anything —
+        the playlist orchestrates the next capability.
+      prompt: "Launch mode (launch = standalone / decide-only = inside a playlist)"
+
+  steps:
+    - id: classify-ticket
+      name: Validate & Classify Ticket
+      execution_mode: automated
+      skills:
+        - validating-azure-user-story
+      outputs:
+        - name: validation_output_path
+          type: string
+      instructions: |
+        # Validate & Classify Ticket
+
+        **YOUR MISSION**
+        Validate and classify `{{ticket}}` using the Azure DevOps MCP configured in
+        `{{project_root}}/.coda/.tools/mcp` (or directly as UI/Figma if it is a figma.com URL).
+        Write the validation + routing record to `{{validation_output_path}}`.
+
+        ## GATE the MCP before calling it — it hangs without a Microsoft session
+        The `mcp_execute` call to `@azure-devops/mcp` BLOCKS (never returns) when there is no `az`
+        session. So check FIRST, do not call it blindly:
+        `az account show >/dev/null 2>&1 && echo HAS_AZ_SESSION || echo NO_AZ_SESSION`.
+        - **NO_AZ_SESSION** → do NOT invoke the Azure MCP at all; go straight to the CLI+PAT below.
+        - **HAS_AZ_SESSION** → you may try the MCP once; on error/empty, use the CLI.
+        Never trigger `az login` or wait for an interactive Microsoft sign-in.
+        **CLI fallback (non-interactive, reliable — the PAT needs no Microsoft login):** read org URL +
+        PAT from `{{project_root}}/.coda/.tools/mcp/servers.d/azure-devops.json`, normalize the org URL to
+        the organization only (`…visualstudio.com/<proj>` → `…visualstudio.com`;
+        `dev.azure.com/<org>/<proj>` → `dev.azure.com/<org>`), ensure the extension
+        (`az extension show --name azure-devops || az extension add --name azure-devops`), then:
+        `export AZURE_DEVOPS_EXT_PAT=<pat>; az boards work-item show --id <id> --org "<org_url>" --output json`.
+        Do NOT run `az login`/`az devops login` interactively. Only fail if the CLI also fails. State which
+        path returned the data (mcp | cli).
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | ticket | string | Yes | Azure work item ID/URL or Figma URL | {{ticket}} |
+        | project_root | string | No | Project root owning .coda | {{project_root}} |
+        | validation_output_path | string | No | Validation record path | {{validation_output_path}} |
+
+        ## Output path — write to the FIXED path (this is what figma-to-code reads)
+        Stepwise playlists chain by FIXED path, not by value injection. So the metadata MUST land at the
+        stable `{{validation_output_path}}` (default `./artifacts/outputs/execute-ticket/ticket-metadata.md`)
+        — that exact path is what the next capability references. Write it there and SET the step output
+        `validation_output_path` to `{{validation_output_path}}` (the fixed path), with `figma_url`, the
+        description, and the classification inside.
+        OPTIONAL archive: also copy it to `./artifacts/outputs/execute-ticket/<ticket_id>/ticket-metadata.md`
+        (derive the work item id from `{{ticket}}`) for per-ticket traceability — but the FIXED path is the
+        one figma-to-code consumes, so never leave it empty.
+
+        ## After fetching — write the preview (it is displayed in step 2)
+        As soon as the ticket is fetched, build a human-readable **Ticket Preview** (id, type, state,
+        title, assignee, tags, acceptance-criteria present?, links/figma, first ~300 chars of the
+        description) and write it at the TOP of the ticket-metadata file above. The preview is surfaced
+        for the human at the next step (Approve Routing) — make sure it is complete and self-contained.
+
+        ## Constraints
+        - Query Azure DevOps ONLY through the MCP server in `{{project_root}}/.coda/.tools/mcp`.
+        - Read-only — do not modify the work item.
+        - Produce `recommended_capability` using the broad mapping: UI/Figma → figma-to-code,
+          Bug → quick-fix, **anything else → code-development (default)**. There is no `none` outcome.
+        - The record you write IS the ticket-metadata doc that figma-to-code will consume — make sure
+          `figma_url` and the description are captured in it.
+      timeout: 1200
+      on_failure: abort
+
+    - id: approve-routing
+      name: Approve Routing Decision
+      execution_mode: manual
+      depends_on:
+        - classify-ticket
+      instructions: |
+        # Approve Routing Decision
+
+        **Purpose:** Show the fetched ticket data and confirm which capability will be launched before
+        anything is initialized.
+
+        ---
+
+        ## Ticket Preview (display this first)
+        Open `{{validation_output_path}}` and present its **Ticket Preview** block to the reviewer
+        verbatim — id, type, state, title, assignee, tags, acceptance criteria, links/figma, and the
+        description excerpt. This is the data fetched for `{{ticket}}` in the previous step:
+
+        ```
+        ── Ticket Preview ──────────────────────────────
+        #<id> · <type> · <state>
+        Title: <title>
+        Assigned to: <assignee>   Tags: <tags>
+        Acceptance criteria: <present|MISSING>
+        Links: <figma_url or relations, or "none">
+        Description: <first ~300 chars>
+        ────────────────────────────────────────────────
+        ```
+
+        ---
+
+        ## Steps
+
+        **1. Review the preview above + classification** → Confirm `exists`, `valid`, `is_ui`,
+        `has_figma_link`, and the `recommended_capability` match your expectation for ticket `{{ticket}}`.
+
+        **2. Confirm the target capability** → e.g. UI/Figma → figma-to-code, Bug → quick-fix,
+        otherwise → code-development.
+
+        **3. Make your decision:**
+
+        | Decision | When | What to do |
+        |----------|------|------------|
+        | ✅ **APPROVE** | The recommended capability is correct | Type `OK` or `APPROVED` — the next step initializes it |
+        | ❌ **REJECT** | Wrong classification or wrong target | State the correct capability / what to fix; the classify step re-runs |
+
+        ---
+
+        > **Tip:** When unsure, the default is `code-development`. Reject and name another capability only
+        > if the preview clearly points elsewhere.
+      timeout: 7200
+      on_failure: retry
+      retry_step: classify-ticket
+
+    - id: launch-capability
+      name: Initialize Chosen Capability
+      execution_mode: automated
+      depends_on:
+        - approve-routing
+      skills:
+        - orchestrating-ticket-capability
+      outputs:
+        - name: routing_decision_path
+          type: string
+      instructions: |
+        # Initialize Chosen Capability
+
+        **YOUR MISSION**
+        Using the approved routing record at `{{validation_output_path}}`, decide the chosen capability
+        for `{{ticket}}` and write the final decision to `{{routing_decision_path}}`. Whether you also
+        LAUNCH it depends on `{{launch_mode}}`.
+
+        ## Launch mode (check FIRST)
+        - **decide-only** (running inside a playlist): write the routing decision with the chosen
+          capability + the exact init params, and STOP. Do NOT run `stepwise registry init`/`session
+          create` — the playlist orchestrates the next capability. Report "decide-only: playlist will launch <cap>".
+        - **launch** (default, standalone): write the decision AND initialize the capability via the CLI (below).
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | ticket | string | Yes | Azure work item ID/URL or Figma URL | {{ticket}} |
+        | project_name | string | Yes | Project name for the downstream capability | {{project_name}} |
+        | project_root | string | No | Project root | {{project_root}} |
+        | validation_output_path | string | No | Routing record (input) | {{validation_output_path}} |
+        | routing_decision_path | string | No | Final routing decision (output) | {{routing_decision_path}} |
+        | launch_mode | enum | No | launch (init the capability) / decide-only (playlist orchestrates) | {{launch_mode}} |
+
+        ## What to do (only when launch_mode = launch)
+        Take `recommended_capability` from the approved record and initialize that capability.
+
+        - **UI / Figma → `figma-to-code` (the target for design tickets).** Initialize it from
+          `{{project_root}}`, feeding it the ticket-metadata doc so it reuses the Figma URL + description:
+          ```bash
+          stepwise registry init figma-to-code --no-interactive --force \
+            --param source_path="{{project_root}}" \
+            --param project_name="{{project_name}}" \
+            --param azure_user_story="{{ticket}}" \
+            --param ticket_metadata_path="{{validation_output_path}}"
+          stepwise session create figma-to-code --session auto-<ticket-id>
+          ```
+        - **Bug → `quick-fix`** (bug/task description). **Anything else → `code-development`**
+          (`source_path={{project_root}}`, `scope_type=feature-impl`).
+        - For the chosen capability run `stepwise registry init <cap> --no-interactive --force --param ...`
+          then `stepwise session create <cap> --session auto-<ticket-id>` from `{{project_root}}`.
+        - Report the chosen capability, the session name, and the `stepwise start <cap> --session auto-<id>` command.
+
+        ## Constraints
+        - ONLY init + create the downstream session — do NOT auto-execute its agentic steps from here.
+        - Never edit registry capability files; use the CLI with `--param` only.
+        - When the recommendation is empty/unknown, DEFAULT to `code-development` — always launch something.
+      timeout: 1200
+      on_failure: abort
+
+  outputs:
+    - name: validation_output_path
+      type: string
+      description: Path to the validation + classification record
+      required: true
+    - name: routing_decision_path
+      type: string
+      description: Path to the final routing decision
+      required: true

@@ -1,0 +1,92 @@
+{
+  "schema_version": "1.0",
+  "offering": {
+    "name": "Ticket to Compose",
+    "slug": "ticket-to-compose"
+  },
+  "generated_at": "2026-06-18T00:00:00Z",
+  "output_path": null,
+  "token_budget_path": null,
+  "supervision_plan_path": null,
+  "budget_audit_path": null,
+  "capabilities": [
+    {
+      "name": "execute-ticket",
+      "session_id": "et-001",
+      "sdlc_phase": "development",
+      "init_params": {
+        "ticket": "",
+        "project_name": "project",
+        "project_root": ".",
+        "launch_mode": "decide-only",
+        "validation_output_path": "./artifacts/outputs/execute-ticket/ticket-metadata.md",
+        "routing_decision_path": "./artifacts/outputs/execute-ticket/routing-decision.md"
+      },
+      "produces": [
+        "validation_output_path",
+        "routing_decision_path"
+      ],
+      "consumes": [],
+      "concurrent_streams": 1,
+      "scope_axis": null
+    },
+    {
+      "name": "figma-to-code",
+      "session_id": "ftc-001",
+      "sdlc_phase": "development",
+      "init_params": {
+        "project_name": "project",
+        "project_root": ".",
+        "source_path": ".",
+        "ticket_metadata_path": "./artifacts/outputs/execute-ticket/ticket-metadata.md",
+        "component_inventory_path": "./artifacts/outputs/figma-to-code/component-inventory.md",
+        "implementation_report_path": "./artifacts/outputs/figma-to-code/implementation-report.md"
+      },
+      "produces": [
+        "component_inventory_path",
+        "implementation_report_path"
+      ],
+      "consumes": [
+        "validation_output_path"
+      ],
+      "concurrent_streams": 1,
+      "scope_axis": null
+    }
+  ],
+  "skipped_capabilities": [],
+  "execution_phases": [
+    {
+      "phase": 1,
+      "capabilities": ["execute-ticket"],
+      "prerequisite_artifacts": []
+    },
+    {
+      "phase": 2,
+      "capabilities": ["figma-to-code"],
+      "prerequisite_artifacts": ["validation_output_path"]
+    }
+  ],
+  "dag": {
+    "unlock_chain": [
+      {
+        "artifact": "validation_output_path",
+        "produced_by": "execute-ticket",
+        "available_after": "launch-capability",
+        "unlocks": ["figma-to-code"],
+        "dependency_type": "required"
+      }
+    ]
+  },
+  "feed_in_artifacts": [
+    {
+      "capability": "figma-to-code",
+      "artifact": "validation_output_path",
+      "producer": "execute-ticket",
+      "target_step": "fetch-figma-component",
+      "dependency_type": "required"
+    }
+  ],
+  "quality_gate_policy": {
+    "standard": "Poll session status --json every 60s. Gate (approve-routing) approved via Stepwise UI."
+  }
+}

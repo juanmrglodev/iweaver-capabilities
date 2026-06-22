@@ -1,0 +1,288 @@
+metadata:
+  name: figma-to-code
+  version: 1.0.0
+  description: >
+    Turns a Figma component into Android Jetpack Compose code in three steps: (1) fetch the Figma
+    component via the Figma MCP and reconcile it against existing code (reuse vs create), (2) detect
+    platform from the Azure story and, for Android, create/modify Jetpack Compose screens with best
+    practices plus an @Preview, (3) surface the modified Kotlin file path to review the preview.
+  author: Globant
+  sdlc_phase: development
+  tags:
+    - figma
+    - android
+    - jetpack-compose
+    - design-to-code
+    - azure-devops
+    - mcp
+
+spec:
+  parameters:
+    - name: ticket_metadata_path
+      type: string
+      required: false
+      description: >
+        Path to the ticket-metadata markdown produced by execute-ticket (the validation/preview record).
+        When provided, figma_url and the story description are read from it — no need to pass figma_url.
+      prompt: "Ticket metadata doc (from execute-ticket — optional)"
+
+    - name: figma_url
+      type: string
+      required: false
+      description: Figma component/node URL to fetch. Optional when ticket_metadata_path provides it.
+      prompt: "Figma component URL (leave empty if using ticket metadata)"
+
+    - name: azure_user_story
+      type: string
+      required: false
+      description: Azure DevOps work item ID or URL (platform detection). Optional when ticket_metadata_path provides it.
+      prompt: "Azure user story (leave empty if using ticket metadata)"
+
+    - name: project_root
+      type: string
+      required: false
+      default: "."
+      description: Stepwise project root that owns .coda/.tools/mcp (the directory where you run stepwise)
+      prompt: "Project root (where .coda lives)"
+
+    - name: source_path
+      type: string
+      required: false
+      default: "."
+      description: Root of the Android/KMP code repository to scan and write into. Defaults to the project root where you run stepwise.
+      prompt: "Android code path (default: . = where you run stepwise)"
+
+    - name: project_name
+      type: string
+      required: true
+      description: Project name used for identification
+      prompt: "Project name"
+
+    - name: component_inventory_path
+      type: string
+      required: false
+      default: ./artifacts/outputs/figma-to-code/component-inventory.md
+      description: Figma component spec + existing-vs-to-create inventory
+
+    - name: implementation_report_path
+      type: string
+      required: false
+      default: ./artifacts/outputs/figma-to-code/implementation-report.md
+      description: Implementation report (platform, files changed, preview)
+
+    - name: fidelity_report_path
+      type: string
+      required: false
+      default: ./artifacts/outputs/figma-to-code/fidelity-report.md
+      description: Fidelity comparison (Figma vs Compose) + fixes applied
+
+  steps:
+    - id: fetch-figma-component
+      name: Fetch Figma Component & Reconcile With Code
+      execution_mode: automated
+      skills:
+        - fetching-figma-component
+      outputs:
+        - name: component_inventory_path
+          type: string
+      instructions: |
+        # Fetch Figma Component & Reconcile With Code
+
+        **YOUR MISSION**
+        Resolve the Figma URL, fetch the component through the Figma MCP configured in
+        the Stepwise project root's `.coda/.tools/mcp` (`{{project_root}}/.coda/.tools/mcp` — the
+        directory where you run stepwise, NOT source_path), then scan `{{source_path}}` to decide which
+        components already exist (reusable) and which must be created. Write the spec + inventory to
+        `{{component_inventory_path}}`.
+
+        ## Resolve the Figma URL
+        - If `{{ticket_metadata_path}}` is set, READ it (the execute-ticket metadata doc) and take the
+          `figma_url` and the ticket description from there.
+        - Otherwise use the explicit `{{figma_url}}`.
+        - If no Figma URL can be resolved from either source → FAIL: "No figma_url (pass figma_url or a
+          ticket_metadata_path that contains one)."
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | ticket_metadata_path | string | No | execute-ticket metadata doc (has figma_url + description) | {{ticket_metadata_path}} |
+        | figma_url | string | No | Figma component/node URL (if no metadata doc) | {{figma_url}} |
+        | project_root | string | No | Stepwise root that owns .coda/.tools/mcp | {{project_root}} |
+        | source_path | string | Yes | Code repository root to scan | {{source_path}} |
+        | component_inventory_path | string | No | Inventory output path | {{component_inventory_path}} |
+
+        ## Constraints
+        - Get the Figma URL ONLY from `{{ticket_metadata_path}}` (the execute-ticket output) or the
+          explicit `{{figma_url}}`. Do NOT search the filesystem for a stray URL/validation file. If
+          neither is provided → FAIL: "No figma_url — run execute-ticket first or pass figma_url."
+        - Context discipline: do NOT read the whole repo. Use targeted grep by component name and open
+          only the few candidate files. Never cat large/generated files.
+        - Fetch Figma ONLY through the MCP in `{{project_root}}/.coda/.tools/mcp` (the Stepwise project
+          root's `.coda`, where stepwise runs). Never read it from source_path; never embed a token.
+        - READ-ONLY in this step — do not modify Figma or the code.
+        - For each design component mark `exists` (with file path + symbol) or `to-create`. When unsure → `to-create` + TODO.
+      timeout: 1200
+      on_failure: abort
+
+    - id: implement-compose
+      name: Detect Platform & Implement Jetpack Compose
+      execution_mode: automated
+      depends_on:
+        - fetch-figma-component
+      skills:
+        - implementing-compose-from-figma
+      outputs:
+        - name: implementation_report_path
+          type: string
+      instructions: |
+        # Detect Platform & Implement Jetpack Compose
+
+        **YOUR MISSION**
+        Detect the target platform from the Azure story and the inventory from step 1. If **Android**,
+        create new Jetpack Compose composables (best practices) or modify the existing Kotlin screens to
+        integrate the new component, then add an `@Preview` to validate it renders. Write the report to
+        `{{implementation_report_path}}`.
+
+        ## Resolve the story
+        - If `{{ticket_metadata_path}}` is set, READ it and take the work item + description from there.
+        - Otherwise use the explicit `{{azure_user_story}}`. The description guides what to build/modify.
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | ticket_metadata_path | string | No | execute-ticket metadata doc (work item + description) | {{ticket_metadata_path}} |
+        | azure_user_story | string | No | Azure work item ID/URL (if no metadata doc) | {{azure_user_story}} |
+        | source_path | string | Yes | Code repository root | {{source_path}} |
+        | component_inventory_path | string | No | Inventory from step 1 | {{component_inventory_path}} |
+        | implementation_report_path | string | No | Implementation report output | {{implementation_report_path}} |
+
+        ## What to do
+        - Detect `target_platform` (android/ios) from the Azure story (via the Azure DevOps MCP in
+          `{{project_root}}/.coda/.tools/mcp` — the Stepwise root's `.coda` — with CLI fallback)
+          combined with what the repo contains.
+        - **Android:** stateless composables, state hoisted, Material 3, no business logic in UI; create
+          `to-create` components and integrate into `exists` screens; add an `@Preview` with sample data.
+        - **iOS:** do not generate Kotlin — record the detection and that this capability implements Android only.
+        - Set `modified_kotlin_path` to the primary Kotlin file to open for reviewing the preview.
+
+        ## DEFINITION OF DONE (do not skip)
+        This step is NOT complete until you have ACTUALLY:
+        1. written the new/modified `.kt` file(s) to disk (use the write/edit tools — not just described them), and
+        2. written `{{implementation_report_path}}` with `target_platform`, `modified_kotlin_path`,
+           `files_changed`, `preview_added`, `preview_function`.
+        Do NOT end your turn after merely announcing "now let me create…". If you described a plan,
+        execute it: create the files, then write the report. No files written = the step has FAILED.
+
+        ## Context discipline (avoid blowing the prompt)
+        - Do NOT read the entire repository. Use TARGETED search: grep by component/screen name, then
+          open only the handful of files you will actually edit. Never cat large/generated files.
+        - Work from the inventory (step 1) — it already says which components are `to-create` vs `exists`.
+
+        ## Constraints
+        - Never fabricate APIs; use Material 3 and the project's stack/package layout.
+        - Write only inside `{{source_path}}`; never touch secrets or `.coda/`.
+        - Every created/modified screen must have an `@Preview`.
+      timeout: 5400
+      on_failure: abort
+
+    - id: verify-fidelity
+      name: Verify Compose Fidelity vs Figma
+      execution_mode: automated
+      depends_on:
+        - implement-compose
+      skills:
+        - verifying-compose-fidelity
+      outputs:
+        - name: fidelity_report_path
+          type: string
+      instructions: |
+        # Verify Compose Fidelity vs Figma
+
+        **YOUR MISSION**
+        Make the generated Compose match the Figma design EXACTLY and FIX the discrepancies — same texts,
+        colors, typography, spacing, and variants/states. Compare the Figma source of truth (the step-1
+        inventory + cached node JSON, only querying the Figma MCP for missing values) against the Kotlin
+        produced in `{{implementation_report_path}}`, correct the mismatches in `{{source_path}}`, ensure
+        every variant has an `@Preview`, and write the fidelity report to `{{fidelity_report_path}}`.
+
+        ## Parameters
+        | Name | Type | Required | Description | Default |
+        |------|------|----------|-------------|---------|
+        | project_root | string | No | Stepwise root that owns .coda (Figma MCP) | {{project_root}} |
+        | source_path | string | Yes | Code repo with the generated Compose | {{source_path}} |
+        | component_inventory_path | string | No | Figma spec from step 1 | {{component_inventory_path}} |
+        | implementation_report_path | string | No | Report from step 2 (modified_kotlin_path) | {{implementation_report_path}} |
+        | fidelity_report_path | string | No | Fidelity comparison + fixes (output) | {{fidelity_report_path}} |
+
+        ## What to do
+        - Extract from Figma: every text, color (hex), typography (size/weight/line-height/font), spacing
+          (dp), and each variant/state. From the Compose: the actual literals/tokens/styles/variants.
+        - Fix the Kotlin so each matches Figma exactly (map colors to theme tokens when present, else literals).
+        - **Add any Figma variant/state that is missing** (e.g. a Loading/Shimmer state) and give EACH an `@Preview`.
+
+        ## DEFINITION OF DONE
+        Actually EDIT the `.kt` files to fix the discrepancies (write/edit tools) AND write the fidelity
+        report. A run that only lists differences without fixing them = FAILED. Update `modified_kotlin_path`.
+
+        ## Constraints
+        - READ-ONLY against Figma; write ONLY to the Compose under `{{source_path}}`.
+        - Use EXACT Figma values; ZERO INVENTION — unreadable values → `TODO`, never guessed.
+        - Do NOT re-fetch the whole Figma file (rate limit) — reuse the step-1 cache; one targeted MCP call max.
+      timeout: 5400
+      on_failure: abort
+
+    - id: review-preview
+      name: Review Preview — Modified Kotlin File
+      execution_mode: manual
+      depends_on:
+        - verify-fidelity
+      instructions: |
+        # Review Preview — Modified Kotlin File
+
+        **Purpose:** Hand off the Kotlin file that was created/modified so you can open its `@Preview`
+        and confirm the component renders correctly.
+
+        ---
+
+        ## What You Need
+        - Implementation report at `{{implementation_report_path}}` — read `target_platform`,
+          `modified_kotlin_path`, `preview_function`, and `files_changed`.
+        - **Fidelity report at `{{fidelity_report_path}}`** — the Figma-vs-Compose comparison (texts,
+          colors, typography, spacing, variants) and what was fixed. Reject if it still lists mismatches.
+
+        ---
+
+        ## Steps
+
+        **1. Open the modified Kotlin file** → Path: the `modified_kotlin_path` from the report.
+        Open it in Android Studio.
+
+        **2. Run the `@Preview`** → Render `preview_function` and confirm the component matches the Figma design.
+
+        **3. Make your decision:**
+
+        | Decision | When | What to do |
+        |----------|------|------------|
+        | ✅ **APPROVE** | The preview renders and matches the design | Type `OK` or `APPROVED` |
+        | ❌ **REJECT** | Preview broken or component doesn't match | Describe what's off; the implementation step re-runs |
+
+        ---
+
+        > **Tip:** If `target_platform` is `ios`, there is no Kotlin file — this capability implements Android only.
+      timeout: 7200
+      on_failure: retry
+      retry_step: implement-compose
+
+  outputs:
+    - name: component_inventory_path
+      type: string
+      description: Figma component spec + existing-vs-to-create inventory
+      required: true
+    - name: implementation_report_path
+      type: string
+      description: Implementation report including the modified Kotlin file path
+      required: true
+    - name: fidelity_report_path
+      type: string
+      description: Fidelity comparison (Figma vs Compose) with the discrepancies fixed
+      required: false
